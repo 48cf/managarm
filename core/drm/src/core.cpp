@@ -30,7 +30,7 @@
 drm_core::File::File(std::shared_ptr<Device> device)
 : _device(device), _eventSequence{1} {
 	HelHandle handle;
-	HEL_CHECK(helCreateIndirectMemory(1024, &handle));
+	HEL_CHECK(helCreateIndirectMemory(numMappingSlots, &handle));
 	_memory = helix::UniqueDescriptor{handle};
 
 	_statusPage.update(_eventSequence, 0);
@@ -65,12 +65,43 @@ uint32_t drm_core::File::createHandle(std::shared_ptr<BufferObject> bo) {
 	if(logDrmRequests)
 		std::println("core/drm: createHandle for BufferObject {} -> handle {}", static_cast<void *>(bo.get()), handle);
 
+	return handle;
+}
+
+std::optional<uint64_t> drm_core::File::mappingOffset(uint32_t handle) {
+	if(auto it = _handleSlots.find(handle); it != _handleSlots.end())
+		return static_cast<uint64_t>(it->second) << 32;
+
+	auto bo = resolveHandle(handle);
+	if(!bo)
+		return std::nullopt;
+
+	if(_handleSlots.size() >= numMappingSlots) {
+		std::println("\e[31mcore/drm: Out of mapping slots, handle {} cannot be mmap()ed\e[39m", handle);
+		return std::nullopt;
+	}
+	auto slot = _slotAllocator.allocate();
+	_handleSlots.insert({handle, slot});
+
 	auto [boMemory, boOffset] = bo->getMemory();
 	HEL_CHECK(helAlterMemoryIndirection(_memory.getHandle(),
-			bo->getMapping() >> 32, boMemory.getHandle(),
+			slot, boMemory.getHandle(),
 			boOffset, bo->getSize()));
 
-	return handle;
+	return static_cast<uint64_t>(slot) << 32;
+}
+
+bool drm_core::File::closeHandle(uint32_t handle) {
+	if(!_buffers.erase(handle))
+		return false;
+
+	// The stale indirection stays in place until the slot is reused. This is fine since
+	// it keeps the BufferObject's memory object alive (drivers must not reuse that memory).
+	if(auto it = _handleSlots.find(handle); it != _handleSlots.end()) {
+		_slotAllocator.free(it->second);
+		_handleSlots.erase(it);
+	}
+	return true;
 }
 
 drm_core::BufferObject *drm_core::File::resolveHandle(uint32_t handle) {

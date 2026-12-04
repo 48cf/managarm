@@ -573,14 +573,17 @@ struct drm_core::File::HandleIoctl {
 			if (logDrmRequests)
 				std::println("core/drm: MAP_DUMB(<{}>)", req.drm_handle());
 
-			auto bo = self->resolveHandle(req.drm_handle());
-			if (!bo) {
+			if (!self->resolveHandle(req.drm_handle())) {
 				co_await sendError(managarm::fs::Errors::FILE_NOT_FOUND);
 				co_return {};
 			}
-			auto buffer = bo->sharedBufferObject();
+			auto offset = self->mappingOffset(req.drm_handle());
+			if (!offset) {
+				co_await sendError(managarm::fs::Errors::NO_MEMORY);
+				co_return {};
+			}
 
-			resp.set_drm_offset(buffer->getMapping());
+			resp.set_drm_offset(*offset);
 			resp.set_error(managarm::fs::Errors::SUCCESS);
 
 			auto [send_resp] = co_await helix_ng::exchangeMsgs(conversation,
@@ -1471,7 +1474,10 @@ struct drm_core::File::HandleIoctl {
 		if (logDrmRequests)
 			std::println("core/drm: DRM_IOCTL_GEM_CLOSE({})", req.handle());
 
-		self->_buffers.erase(req.handle());
+		if (self->closeHandle(req.handle()))
+			resp.set_error(managarm::fs::Errors::SUCCESS);
+		else
+			resp.set_error(managarm::fs::Errors::ILLEGAL_ARGUMENT);
 
 		auto [send_resp] = co_await helix_ng::exchangeMsgs(
 			conversation,

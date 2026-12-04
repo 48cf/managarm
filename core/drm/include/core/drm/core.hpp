@@ -82,6 +82,20 @@ struct File {
 	 */
 	uint32_t createHandle(std::shared_ptr<BufferObject> bo);
 	BufferObject *resolveHandle(uint32_t handle);
+
+	/**
+	 * Returns the offset to pass to mmap() on this File to map the BufferObject
+	 * referneced by @p handle. A mapping slot is assigned on the first call.
+	 * Returns std::nullopt if the handle is invalid or all mapping slots are taken.
+	 */
+	std::optional<uint64_t> mappingOffset(uint32_t handle);
+
+	/**
+	 * Implements DRM_IOCTL_GEM_CLOSE: drops @p handle and frees its mapping slot, if any.
+	 * Returns false if the handle is invalid.
+	 */
+	bool closeHandle(uint32_t handle);
+
 	std::optional<uint32_t> getHandle(std::shared_ptr<drm_core::BufferObject> bo);
 
 	bool exportBufferObject(uint32_t handle, helix_ng::Credentials creds);
@@ -117,6 +131,14 @@ private:
 	std::unordered_map<uint32_t, std::shared_ptr<BufferObject>> _buffers;
 	// id allocator for mapping BufferObjects
 	id_allocator<uint32_t> _allocator;
+
+	// Slot N of _memory is mapped at mmap() offset N << 32, so a BufferObject can be
+	// at most 4 GiB. Only handles that have been mapped hold a slot.
+	static constexpr uint32_t numMappingSlots = 4096;
+
+	id_allocator<uint32_t> _slotAllocator{0, numMappingSlots - 1};
+	// Maps handles to their slots.
+	std::unordered_map<uint32_t, uint32_t> _handleSlots;
 
 	// Event queuing structures.
 	bool _isBlocking = true;

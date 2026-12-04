@@ -34,6 +34,8 @@ drm_core::File::File(std::shared_ptr<Device> device)
 	_memory = helix::UniqueDescriptor{handle};
 
 	_statusPage.update(_eventSequence, 0);
+
+	_driverState = _device->createFileDriverState();
 };
 
 void drm_core::File::setBlocking(bool blocking) {

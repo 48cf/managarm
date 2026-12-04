@@ -1487,7 +1487,114 @@ struct drm_core::File::HandleIoctl {
 		logBragiReply(resp);
 			co_return {};
 	}
+
+	async::result<std::expected<void, DispatchError>> operator() (
+		managarm::fs::DrmDriverIoctlRequest &&req,
+		helix::BorrowedDescriptor conversation,
+		bragi::preamble,
+		drm_core::File *self
+	) {
+		logBragiRequest(req);
+
+		if (logDrmRequests)
+			std::println("core/drm: driver ioctl 0x{:x} (nr 0x{:x}, {} bytes)",
+					req.command(), _IOC_NR(req.command()), req.arg_size());
+
+		// _IOC_SIZE() is at most 14 bits wide.
+		if (req.arg_size() > _IOC_SIZEMASK) {
+			std::println("\e[31mcore/drm: driver ioctl 0x{:x} with oversized argument ({} bytes)\e[39m",
+					req.command(), req.arg_size());
+			co_return {};
+		}
+
+		std::vector<char> arg(req.arg_size());
+		if (!arg.empty()) {
+			auto [recvArg] = co_await helix_ng::exchangeMsgs(
+				conversation,
+				helix_ng::recvBuffer(arg.data(), arg.size())
+			);
+			if (recvArg.error())
+				co_return {};
+		}
+
+		drm_core::UserMemory user{conversation};
+		int error = co_await self->_device->driverIoctl(*self, req.command(), arg, user);
+		// If the client went away, there is nobody left to reply to.
+		if (user.failed())
+			co_return {};
+
+		managarm::fs::DrmDriverIoctlStep resp;
+		resp.set_action(managarm::fs::DrmDriverIoctlAction::DONE);
+		resp.set_error(error);
+
+		if (logDrmRequests && error)
+			std::println("\t-> errno {}", error);
+
+		if (arg.empty()) {
+			auto [sendResp] = co_await helix_ng::exchangeMsgs(
+				conversation,
+				helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{})
+			);
+			(void)sendResp;
+		} else {
+			auto [sendResp, sendArg] = co_await helix_ng::exchangeMsgs(
+				conversation,
+				helix_ng::sendBragiHeadOnly(resp, frg::stl_allocator{}),
+				helix_ng::sendBuffer(arg.data(), arg.size())
+			);
+			(void)sendResp;
+			(void)sendArg;
+		}
+		logBragiReply(resp);
+		co_return {};
+	}
 };
+
+async::result<bool> drm_core::UserMemory::copyIn(uint64_t address, void *buffer, size_t length) {
+	if (_failed)
+		co_return false;
+	if (!length)
+		co_return true;
+
+	managarm::fs::DrmDriverIoctlStep step;
+	step.set_action(managarm::fs::DrmDriverIoctlAction::COPY_IN);
+	step.set_address(address);
+	step.set_length(length);
+
+	auto [sendStep, recvData] = co_await helix_ng::exchangeMsgs(
+		_conversation,
+		helix_ng::sendBragiHeadOnly(step, frg::stl_allocator{}),
+		helix_ng::recvBuffer(buffer, length)
+	);
+	if (sendStep.error() || recvData.error() || recvData.actualLength() != length) {
+		_failed = true;
+		co_return false;
+	}
+	co_return true;
+}
+
+async::result<bool> drm_core::UserMemory::copyOut(uint64_t address, const void *buffer, size_t length) {
+	if (_failed)
+		co_return false;
+	if (!length)
+		co_return true;
+
+	managarm::fs::DrmDriverIoctlStep step;
+	step.set_action(managarm::fs::DrmDriverIoctlAction::COPY_OUT);
+	step.set_address(address);
+	step.set_length(length);
+
+	auto [sendStep, sendData] = co_await helix_ng::exchangeMsgs(
+		_conversation,
+		helix_ng::sendBragiHeadOnly(step, frg::stl_allocator{}),
+		helix_ng::sendBuffer(buffer, length)
+	);
+	if (sendStep.error() || sendData.error()) {
+		_failed = true;
+		co_return false;
+	}
+	co_return true;
+}
 
 async::result<void>
 drm_core::File::ioctl(void *object, uint32_t id, helix_ng::RecvInlineResult msg,
@@ -1501,7 +1608,8 @@ drm_core::File::ioctl(void *object, uint32_t id, helix_ng::RecvInlineResult msg,
 
 	auto res = co_await dispatchRequest<
 		managarm::fs::GenericIoctlRequest,
-		managarm::fs::DrmIoctlGemCloseRequest
+		managarm::fs::DrmIoctlGemCloseRequest,
+		managarm::fs::DrmDriverIoctlRequest
 	>(conversation, std::move(msg), visitor, self);
 
 	if (!res) {

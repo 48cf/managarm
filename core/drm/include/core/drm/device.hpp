@@ -1,9 +1,11 @@
 #pragma once
 
+#include <async/result.hpp>
 #include <core/id-allocator.hpp>
 #include <helix/ipc.hpp>
 #include <map>
 #include <memory>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <variant>
@@ -36,6 +38,26 @@ public:
 	virtual std::tuple<int, int, int> driverVersion() = 0;
 	//returns name, desc, date
 	virtual std::tuple<std::string, std::string, std::string> driverInfo() = 0;
+
+	/**
+	 * Creates the driver-specific state of a newly opened File (e.g. a GPU context).
+	 * The state is destroyed together with the File, i.e., when the last fd referring to it is closed.
+	 */
+	virtual std::unique_ptr<FileDriverState> createFileDriverState() {
+		return nullptr;
+	}
+
+	/**
+	 * Handles a driver-specific ioctl (DRM_COMMAND_BASE <= _IOC_NR(command) < DRM_COMMAND_END).
+	 *
+	 * @p arg holds the _IOC_SIZE(command) bytes of the ioctl argument as passed by userspace;
+	 * modifications are copied back to userspace (regardless of the return value).
+	 * Memory referenced by pointers inside the argument is accessed through @p user.
+	 *
+	 * @return An errno value, 0 on success.
+	 */
+	virtual async::result<int> driverIoctl(File &file, uint32_t command,
+			std::span<char> arg, UserMemory &user);
 
 	void setupCrtc(Crtc *crtc);
 	void setupEncoder(Encoder *encoder);

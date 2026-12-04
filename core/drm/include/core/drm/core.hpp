@@ -37,6 +37,43 @@ struct Event {
 };
 
 /**
+ * Base class for driver-specific per-File state, see Device::createFileDriverState().
+ */
+struct FileDriverState {
+	virtual ~FileDriverState() = default;
+};
+
+/**
+ * Accessor for the memory of the client that issued a driver-specific ioctl.
+ *
+ * Each copy is a round trip to the client (which performs the actual copy), hence drivers
+ * should prefer few large copies over many small ones.
+ */
+struct UserMemory {
+	explicit UserMemory(helix::BorrowedDescriptor conversation)
+	: _conversation{conversation} { }
+
+	UserMemory(const UserMemory &) = delete;
+	UserMemory &operator=(const UserMemory &) = delete;
+
+	// Copies length bytes from client address `address` into `buffer`.
+	// Returns false if the copy failed (the ioctl should then fail with EFAULT).
+	async::result<bool> copyIn(uint64_t address, void *buffer, size_t length);
+
+	// Copies length bytes from `buffer` to client address `address`.
+	async::result<bool> copyOut(uint64_t address, const void *buffer, size_t length);
+
+	// True if the conversation with the client broke down.
+	bool failed() const {
+		return _failed;
+	}
+
+private:
+	helix::BorrowedDescriptor _conversation;
+	bool _failed = false;
+};
+
+/**
  * This structure tracks DRM state per open file descriptor.
  */
 struct File {
@@ -114,6 +151,14 @@ struct File {
 		return _statusPage.getMemory();
 	}
 
+	/**
+	 * Returns the driver-specific state created by Device::createFileDriverState().
+	 */
+	template<typename T>
+	T *driverState() {
+		return static_cast<T *>(_driverState.get());
+	}
+
 private:
 	async::detached pageFlipEvent(std::unique_ptr<drm_core::Configuration> config,
 		drm_core::File *self, uint64_t cookie, uint32_t crtc_id);
@@ -150,6 +195,9 @@ private:
 
 	bool universalPlanes;
 	bool atomic;
+
+	// Declared last so that it is destroyed first (it may refer to the File's BufferObjects).
+	std::unique_ptr<FileDriverState> _driverState;
 };
 
 struct PrimeFile {

@@ -1,3 +1,5 @@
+#include <errno.h>
+
 #include "core/drm/core.hpp"
 #include "core/drm/device.hpp"
 #include "core/drm/debug.hpp"
@@ -88,6 +90,10 @@ std::shared_ptr<drm_core::BufferObject> drm_core::Device::findBufferObject(helix
 	if(it == _exportedBufferObjects.end())
 		return nullptr;
 	return it->second;
+}
+
+async::result<int> drm_core::Device::driverIoctl(File &, uint32_t, std::span<char>, UserMemory &) {
+	co_return EINVAL;
 }
 
 uint64_t drm_core::Device::installMapping(drm_core::BufferObject *bo) {

@@ -692,6 +692,35 @@ head(128):
 	Errors error;
 }
 
+// Driver-specific DRM ioctls (DRM_COMMAND_BASE <= _IOC_NR < DRM_COMMAND_END).
+// The client does not know the layout of the argument; the server drives all copies:
+// 1. The client sends this head, followed by a buffer of arg_size bytes (if arg_size != 0)
+//    containing the ioctl argument.
+// 2. The server sends any number of DrmDriverIoctlStep heads:
+//    - COPY_IN: the client sends a buffer of `length` bytes read from `address`.
+//    - COPY_OUT: the server sends a buffer of `length` bytes that the client stores at `address`.
+//    - DONE: the server sends arg_size bytes (if arg_size != 0) that the client stores
+//      back into the ioctl argument; `error` is an errno value (0 on success).
+enum DrmDriverIoctlAction {
+	DONE = 0,
+	COPY_IN = 1,
+	COPY_OUT = 2
+}
+
+message DrmDriverIoctlRequest 100 {
+head(128):
+	uint32 command;
+	uint32 arg_size;
+}
+
+message DrmDriverIoctlStep 101 {
+head(128):
+	DrmDriverIoctlAction action;
+	uint64 address;
+	uint64 length;
+	int32 error;
+}
+
 message InitializePosixLane 15 {
 head(128):
 }

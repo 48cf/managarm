@@ -17,4 +17,7 @@ namespace drm_core {
 	struct Assignment;
 	struct AtomicState;
 	struct Property;
+	struct File;
+	struct FileDriverState;
+	struct UserMemory;
 }

@@ -4,6 +4,7 @@
 #include <frg/hash_map.hpp>
 #include <frg/string.hpp>
 #include <elf.h>
+#include <thor-internal/profile.hpp>
 #include <thor-internal/coroutine.hpp>
 #include <thor-internal/debug.hpp>
 #include <thor-internal/hierarchy.hpp>
@@ -181,7 +182,8 @@ coroutine<ImageInfo> loadModuleImage(
 	smarter::shared_ptr<Hierarchy> hierarchy,
 	smarter::shared_ptr<AddressSpace, BindableHandle> space,
 	VirtualAddr base,
-	smarter::shared_ptr<MemoryView> image
+	smarter::shared_ptr<MemoryView> image,
+	frg::string_view path
 ) {
 	ImageInfo info;
 
@@ -249,6 +251,10 @@ coroutine<ImageInfo> loadModuleImage(
 				panicLogger() << "Illegal combination of segment permissions"
 						<< frg::endlog;
 			}
+
+			// The segment is a copy of the file, so report it like a file mapping.
+			emitUserProfileMmap(space.get(), base + virt_address, virt_length,
+					phdr.p_offset - (phdr.p_vaddr - virt_address), path);
 		}else if(phdr.p_type == PT_INTERP) {
 			info.interpreter.resize(phdr.p_filesz);
 			auto copyInterpOutcome = co_await image->copyFrom(phdr.p_offset,
@@ -300,14 +306,15 @@ coroutine<void> executeModule(managarm::svrctl::Description<KernelAlloc> &desc, 
 	auto space = std::move(*spaceOutcome);
 
 	ImageInfo exec_info = co_await loadModuleImage(*hierarchyOutcome, space, 0,
-			module->getMemory());
+			module->getMemory(), desc.exec());
 
 	if(size_t n = frg::string_view(exec_info.interpreter).find_first('\0'); n != size_t(-1))
 		exec_info.interpreter.resize(n);
 	auto rtdl_module = resolveModule(exec_info.interpreter);
 	assert(rtdl_module && rtdl_module->type == MfsType::regular);
 	ImageInfo interp_info = co_await loadModuleImage(*hierarchyOutcome, space, 0x40000000,
-			static_cast<MfsRegular *>(rtdl_module)->getMemory());
+			static_cast<MfsRegular *>(rtdl_module)->getMemory(),
+			frg::string_view{exec_info.interpreter.data(), exec_info.interpreter.size()});
 
 	// allocate and map memory for the user mode stack
 	size_t stack_size = 0x10000;

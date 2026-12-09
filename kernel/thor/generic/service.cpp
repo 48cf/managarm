@@ -4,6 +4,7 @@
 #include <frg/string.hpp>
 #include <fs.frigg_bragi.hpp>
 #include <posix.frigg_bragi.hpp>
+#include <thor-internal/profile.hpp>
 #include <thor-internal/coroutine.hpp>
 #include <thor-internal/debug.hpp>
 #include <thor-internal/fiber.hpp>
@@ -164,13 +165,15 @@ namespace initrd {
 	constexpr size_t maxReadSize = 32 * 1024;
 
 	struct OpenRegular : OpenFile {
-		OpenRegular(MfsRegular *module)
-		: module(module), offset(0) {
+		OpenRegular(MfsRegular *module, frg::string<KernelAlloc> path)
+		: module(module), offset(0), path(std::move(path)) {
 			mfsNode = module;
 		}
 
 		MfsRegular *module;
 		size_t offset;
+		// Path that the file was opened with; reported in profiling mapping records.
+		frg::string<KernelAlloc> path;
 	};
 
 	struct OpenDirectory : OpenFile {
@@ -774,7 +777,8 @@ namespace posix {
 						panicLogger() << "thor: Failed to create stream" << frg::endlog;
 					auto stream = std::move(*streamOutcome);
 					auto file = frg::construct<initrd::OpenRegular>(*kernelAlloc,
-							static_cast<MfsRegular *>(module));
+							static_cast<MfsRegular *>(module),
+							frg::string<KernelAlloc>{*kernelAlloc, req->path()});
 					file->clientLane = std::move(stream.get<1>());
 
 					spawnOnWorkQueue(*kernelAlloc, WorkQueue::generalQueue().lock(),
@@ -951,6 +955,7 @@ namespace posix {
 				}
 
 				smarter::shared_ptr<MemoryView> fileMemory;
+				frg::string_view filePath;
 				if(req->flags() & MAP_ANONYMOUS) { // MAP_ANONYMOUS.
 					if(req->flags() & MAP_PRIVATE) { // MAP_PRIVATE.
 						fileMemory = getZeroMemory();
@@ -967,6 +972,7 @@ namespace posix {
 					auto abstractFile = openFiles[req->fd()];
 					auto moduleFile = static_cast<initrd::OpenRegular *>(abstractFile);
 					fileMemory = moduleFile->module->getMemory();
+					filePath = moduleFile->path;
 				}
 
 				smarter::shared_ptr<MemorySlice> slice;
@@ -989,6 +995,13 @@ namespace posix {
 						req->address_hint(), 0, req->size(), protFlags);
 				// TODO: improve error handling here.
 				assert(mapResult);
+
+				// MAP_FIXED replaces whatever was mapped before (also on the host side).
+				if(filePath.size())
+					emitUserProfileMmap(space.get(), mapResult.value(), req->size(),
+							req->rel_offset(), filePath);
+				else
+					emitUserProfileMunmap(space.get(), mapResult.value(), req->size());
 
 				managarm::posix::VmMapResponse<KernelAlloc> resp(*kernelAlloc);
 				resp.set_error(managarm::posix::Errors::SUCCESS);
@@ -1143,6 +1156,8 @@ namespace posix {
 					panicLogger() << "thor: Failed to access server registers" << frg::endlog;
 				auto space = info.thread->getAddressSpace();
 				auto unmapOutcome = co_await space->unmap(address, size);
+				if(unmapOutcome)
+					emitUserProfileMunmap(space.get(), address, size);
 
 				auto writeOutcome = info.thread->accessRegisters([&](Executor *executor) {
 					if(!unmapOutcome) {

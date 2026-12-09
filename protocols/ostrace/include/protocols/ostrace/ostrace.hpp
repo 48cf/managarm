@@ -106,6 +106,23 @@ struct BragiAttribute : Term {
 	}
 };
 
+// Attribute that carries arbitrary bytes (e.g., a path or an opaque identifier).
+struct BufferAttribute : Term {
+	friend struct Context;
+
+	using Record = managarm::ostrace::BufferAttribute;
+
+	constexpr BufferAttribute(const char *name)
+	: Term{name} { }
+
+	std::pair<BufferAttribute *, Record> operator() (std::span<const char> data) {
+		Record record;
+		record.set_id(static_cast<uint64_t>(id()));
+		record.set_buffer(std::vector<uint8_t>(data.begin(), data.end()));
+		return {this, std::move(record)};
+	}
+};
+
 namespace detail {
 
 // Writes an event into the calling thread's active page.

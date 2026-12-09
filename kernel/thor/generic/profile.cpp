@@ -89,9 +89,13 @@ void initializeProfile() {
 	for (size_t c = 0; c < getCpuCount(); ++c) {
 		spawnOnWorkQueue(*kernelAlloc, WorkQueue::generalQueue().lock(),
 				[] (CpuData *cpu) -> coroutine<void> {
-			co_await cpuStateEvent().async_wait_if([&] {
-				return cpu->cpuState.load(std::memory_order_acquire) != CpuState::online;
-			});
+			// async_wait_if() only waits for a single raise(), but cpuStateEvent()
+			// is raised whenever *any* CPU comes online. Hence, we need to loop.
+			while(cpu->cpuState.load(std::memory_order_acquire) != CpuState::online) {
+				co_await cpuStateEvent().async_wait_if([&] {
+					return cpu->cpuState.load(std::memory_order_acquire) != CpuState::online;
+				});
+			}
 			spawnOnWorkQueue(*kernelAlloc, cpu->generalWorkQueue, copyProfileRing());
 		}(getCpuData(c)));
 	}

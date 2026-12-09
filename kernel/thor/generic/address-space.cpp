@@ -743,6 +743,8 @@ VirtualSpace::handleFault(VirtualAddr address, uint32_t faultFlags,
 	assert(currentIpl() == ipl::exceptionalWork);
 
 	PageMagazine tables;
+	// Set once the fast path below failed, such that retries always call touchRange().
+	bool forceTouch = false;
 	while (true) {
 		smarter::shared_ptr<Mapping> mapping;
 		{
@@ -785,10 +787,29 @@ VirtualSpace::handleFault(VirtualAddr address, uint32_t faultFlags,
 		if(faultFlags & VirtualSpace::kFaultSynchronous)
 			fetchFlags |= fetchSynchronous;
 
+		// Check whether the page is already present (with the required mutability).
+		// If so, it can be mapped without touchRange(); only pages that are subject to
+		// the reclaim protocol (cache pages) still need touchRange() to mark them as used.
+		// Present pages also make fault-around worthwhile, since their neighbors are likely
+		// present too; for pages that need to be fetched or allocated, it would only waste time.
+		bool present = false;
+		bool needTouch = true;
+		if(!forceTouch) {
+			// Keeps the page from being reclaimed while we inspect it; see CachePage::useCount.
+			ScheduleGuard rcuGuard;
+			auto physicalRange = mapping->view->peekRange(mapping->viewOffset + offset, fetchFlags);
+			if(physicalRange.physical != PhysicalAddr(-1)) {
+				present = true;
+				auto descriptor = globalPfnDb().find(physicalRange.physical & ~(kPageSize - 1));
+				needTouch = descriptor && descriptor->isCachePage();
+			}
+		}
+
 		// Calling touchRange() on stale mappings is allowed,
 		// so we do not enter a critical section here.
-		FRG_CO_TRY(co_await mapping->view->touchRange(
-				mapping->viewOffset + offset, kPageSize, fetchFlags, ct));
+		if(needTouch)
+			FRG_CO_TRY(co_await mapping->view->touchRange(
+					mapping->viewOffset + offset, kPageSize, fetchFlags, ct));
 
 		auto caching = CachingMode::null;
 		if(mapping->slice->getCachingFlags() == cacheWriteCombine)
@@ -834,12 +855,37 @@ VirtualSpace::handleFault(VirtualAddr address, uint32_t faultFlags,
 						needTables = true;
 					}else{
 						assert(remapOutcome.error() == Error::fault);
-						warningLogger() << "thor: Page still not available after touchRange()"
-							<< frg::endlog;
+						// Without touchRange(), the page may legitimately have disappeared
+						// since we peeked at it (e.g., due to eviction).
+						if(needTouch)
+							warningLogger() << "thor: Page still not available after touchRange()"
+								<< frg::endlog;
+						forceTouch = true;
 						continue;
 					}
 				} else {
 					notifyRss_(remapOutcome.value());
+
+					// Fault-around: also map neighboring pages that are already present
+					// to avoid taking one fault per page on sequential access.
+					// This only fills empty PTEs, so nothing needs to be revoked.
+					if (kFaultAroundPages > 1 && present) {
+						constexpr size_t windowSize = kFaultAroundPages * kPageSize;
+						auto windowStart = address & ~(windowSize - 1);
+						auto windowEnd = windowStart + windowSize;
+						if (windowStart < mapping->address)
+							windowStart = mapping->address;
+						if (windowEnd > mapping->address + mapping->length)
+							windowEnd = mapping->address + mapping->length;
+						notifyRss_(_ops->mapAroundPages(
+							windowStart,
+							mapping->view.get(),
+							mapping->viewOffset + (windowStart - mapping->address),
+							windowEnd - windowStart,
+							compilePageFlags(flags),
+							caching
+						));
+					}
 				}
 			}
 			if(!needTables)

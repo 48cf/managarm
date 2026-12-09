@@ -233,6 +233,65 @@ frg::expected<Error, PagesAffected> mapPresentPagesByCursor(PageSpace *ps, Virtu
 			tables, typename Cursor::PolicyType{});
 }
 
+// Number of pages that a page fault considers for fault-around (see mapAroundPagesByCursor()).
+// The window is aligned to its size. Set to 1 to disable fault-around.
+inline constexpr size_t kFaultAroundPages = 16;
+static_assert(kFaultAroundPages && !(kFaultAroundPages & (kFaultAroundPages - 1)),
+		"kFaultAroundPages must be a power of two");
+
+// Fault-around: maps pages of the view that are already present (i.e., peekRange() succeeds
+// without fetching) into page table entries that are currently empty.
+// In contrast to mapPresentPagesByCursor(), this never replaces present entries,
+// so nothing is revoked and no TLB shootdown is needed. It also never allocates page tables.
+// This is best effort; pages that are not available are simply skipped.
+template<typename Cursor, typename PageSpace>
+PagesAffected mapAroundPagesByCursor(PageSpace *ps, VirtualAddr va,
+		MemoryView *view, uintptr_t offset, size_t size, PageFlags flags, CachingMode mode,
+		typename Cursor::PolicyType policy) {
+	assert(!(va & (kPageSize - 1)));
+	assert(!(offset & (kPageSize - 1)));
+	assert(!(size & (kPageSize - 1)));
+	// At least one access bit is always set; see VirtualOperations.
+	assert(flags & (page_access::read | page_access::write | page_access::execute));
+
+	PagesAffected affected{};
+	Cursor c{ps, va, policy};
+	for(size_t progress = 0; progress < size; progress += kPageSize, c.advance4k()) {
+		PhysicalRange physicalRange;
+		{
+			// Keeps the page from being reclaimed until we hold a use count;
+			// see CachePage::useCount.
+			ScheduleGuard rcuGuard;
+			physicalRange = view->peekRange(offset + progress, fetchNone);
+			if(physicalRange.physical == PhysicalAddr(-1))
+				continue;
+			if(auto descriptor = globalPfnDb().find(physicalRange.physical))
+				incrementUses(*descriptor);
+		}
+		assert(!(physicalRange.physical & (kPageSize - 1)));
+
+		auto effectiveFlags = flags;
+		if (!physicalRange.isMutable)
+			effectiveFlags &= ~page_access::write;
+		if(!c.mapIfEmpty4k(physicalRange.physical, effectiveFlags,
+				determineCachingMode(physicalRange.cachingMode, mode))) {
+			// The PTE is already in use (or its page table is missing).
+			if(auto descriptor = globalPfnDb().find(physicalRange.physical))
+				decrementUses(*descriptor);
+			continue;
+		}
+		affected.rssIncrease += kPageSize;
+	}
+	return affected;
+}
+
+template<typename Cursor, typename PageSpace>
+PagesAffected mapAroundPagesByCursor(PageSpace *ps, VirtualAddr va,
+		MemoryView *view, uintptr_t offset, size_t size, PageFlags flags, CachingMode mode) {
+	return mapAroundPagesByCursor<Cursor>(ps, va, view, offset, size, flags, mode,
+			typename Cursor::PolicyType{});
+}
+
 template<typename Cursor, typename PageSpace>
 frg::expected<Error, PagesAffected> restrictPagesByCursor(PageSpace *ps, VirtualAddr va,
 		size_t size, PageFlags flags, RevokeBatch &batch, typename Cursor::PolicyType policy) {
@@ -444,6 +503,15 @@ struct VirtualOperations {
 	virtual frg::expected<Error, PagesAffected> faultPage(VirtualAddr va, MemoryView *view,
 			uintptr_t offset, FetchFlags fetchFlags, PageFlags flags, CachingMode mode,
 			RevokeBatch &batch, PageMagazine &tables) = 0;
+
+	// Fault-around: maps already-present pages into empty PTEs; see mapAroundPagesByCursor().
+	// Optional: the default implementation maps nothing.
+	// Precondition: flags has at least one access bit (read/write/execute) set.
+	virtual PagesAffected mapAroundPages(VirtualAddr va, MemoryView *view,
+			uintptr_t offset, size_t size, PageFlags flags, CachingMode mode) {
+		(void)va; (void)view; (void)offset; (void)size; (void)flags; (void)mode;
+		return {};
+	}
 
 	virtual frg::expected<Error, PagesAffected> cleanPages(VirtualAddr va, size_t size,
 			RevokeBatch &batch) = 0;
@@ -1058,6 +1126,12 @@ public:
 				RevokeBatch &batch, PageMagazine &tables) override {
 			return faultPageByCursor<ClientPageSpace::Cursor>(&space_->pageSpace_,
 					va, view, offset, fetchFlags, flags, mode, batch, tables);
+		}
+
+		PagesAffected mapAroundPages(VirtualAddr va, MemoryView *view,
+				uintptr_t offset, size_t size, PageFlags flags, CachingMode mode) override {
+			return mapAroundPagesByCursor<ClientPageSpace::Cursor>(&space_->pageSpace_,
+					va, view, offset, size, flags, mode);
 		}
 
 		frg::expected<Error, PagesAffected> cleanPages(VirtualAddr va, size_t size,

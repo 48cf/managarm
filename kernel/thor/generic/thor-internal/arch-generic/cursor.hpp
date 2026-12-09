@@ -194,6 +194,27 @@ public:
 		return std::tuple{Policy::ptePageStatus(ptEnt), Policy::ptePageAddress(ptEnt)};
 	}
 
+	// Installs a PTE only if the current PTE is empty (i.e., zero) and its page table exists.
+	// Never replaces or revokes an existing PTE and never allocates page tables.
+	// Returns true if the PTE was installed.
+	bool mapIfEmpty4k(PhysicalAddr pa, PageFlags flags, CachingMode cachingMode) {
+		if(!accessors_[lastLevel])
+			return false;
+		if(readCurrentPte_())
+			return false;
+
+		if (flags & page_access::execute)
+			Policy::pteSyncICache(pa);
+
+		uint64_t expected = 0;
+		auto newPte = Policy::pteBuild(pa, flags, cachingMode);
+		if(!__atomic_compare_exchange_n(currentPtePtr_(), &expected, newPte,
+				false, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+			return false;
+		policy_.pteWriteBarrier(currentPtePtr_());
+		return true;
+	}
+
 	std::tuple<PageStatus, PhysicalAddr, bool> restrict4k(PageFlags flags) {
 		if(!accessors_[lastLevel])
 			return {0, PhysicalAddr(-1), false};

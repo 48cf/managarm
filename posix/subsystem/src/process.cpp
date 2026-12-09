@@ -13,6 +13,7 @@
 #include <frg/mutex.hpp>
 #include <frg/std_compat.hpp>
 
+#include "uprof.hpp"
 #include "common.hpp"
 #include <core/clock.hpp>
 #include "exec.hpp"
@@ -387,6 +388,11 @@ VmContext::mapArea_(uintptr_t hint, Area area,
 		}
 	}
 
+	// Replaced areas are implicitly unmapped by the new mapping (also on the host side).
+	if(isProfiled() && area.file && !area.serverOwned)
+		posix::uprof::emitMapping(this, address, area.areaSize, area.offset, area.nativeFlags,
+				area.file.get());
+
 	_areaTree.emplace(address, std::move(area));
 
 	co_return pointer;
@@ -443,6 +449,12 @@ async::result<void *> VmContext::remapFile(void *oldPointer,
 	if(succ != _areaTree.begin()) {
 		auto pred = std::prev(succ);
 		assert(pred->first + pred->second.areaSize <= address);
+	}
+
+	if(isProfiled() && area.file && !area.serverOwned) {
+		posix::uprof::emitUnmapping(this, reinterpret_cast<uintptr_t>(oldPointer), alignedOldSize);
+		posix::uprof::emitMapping(this, address, area.areaSize, area.offset, area.nativeFlags,
+				area.file.get());
 	}
 
 	_areaTree.insert({address, std::move(area)});
@@ -511,6 +523,9 @@ async::result<std::expected<void, Error>> VmContext::unmapFile(void *pointer, si
 	auto unmapResult = co_await helix_ng::unmapMemory(_space, pointer, alignedSize);
 	HEL_CHECK(unmapResult.error());
 
+	if(isProfiled())
+		posix::uprof::emitUnmapping(this, address, alignedSize);
+
 	auto [startIt, endIt] = splitAreaOn_(address, alignedSize);
 
 	for (auto it = startIt; it != endIt;) {
@@ -539,6 +554,19 @@ async::result<void *> VmContext::mapServerArea(helix::BorrowedDescriptor memory,
 	area.fileView = memory.dup();
 	area.offset = 0;
 	co_return (co_await mapArea_(0, std::move(area), dropped)).unwrap();
+}
+
+async::result<void> VmContext::startProfiling() {
+	co_await _mutex.async_lock_shared();
+	frg::shared_lock lock{frg::adopt_lock, _mutex};
+	if(profiled_.exchange(true, std::memory_order_relaxed))
+		co_return;
+	for(const auto &[address, area] : _areaTree) {
+		if(!area.file || area.serverOwned)
+			continue;
+		posix::uprof::emitMapping(this, address, area.areaSize, area.offset, area.nativeFlags,
+				area.file.get());
+	}
 }
 
 async::result<std::vector<VmContext::AreaSnapshot>> VmContext::snapshotAreas() {
@@ -1561,6 +1589,13 @@ HelError Process::setAffinity(uint8_t *mask, size_t size) {
 	return helSetAffinity(_threadDescriptor.getHandle(), mask, size);
 }
 
+HelError Process::setProfiling(bool enable) {
+	std::lock_guard lock{taskMutex_};
+	if(!_threadDescriptor)
+		return kHelErrThreadTerminated;
+	return helSetThreadProfiling(_threadDescriptor.getHandle(), enable);
+}
+
 HelError Process::getAffinity(uint8_t *mask, size_t size, size_t *actualSize) {
 	std::lock_guard lock{taskMutex_};
 	if(!_threadDescriptor)
@@ -1762,6 +1797,11 @@ async::result<std::shared_ptr<ThreadGroup>> Process::init(std::string path) {
 	process->getTidHull()->initializeThreadGroup(threadGroup.get());
 	process->getTidHull()->initializeProcess(process.get());
 
+	// In system-wide mode (e.g., booted with user-profile=all), report init as well.
+	bool report = posix::uprof::isSystemWide();
+	if(report)
+		co_await process->_vmContext->startProfiling();
+
 	// TODO: Do not pass an empty argument vector?
 	auto execOutcome = co_await execute(process->_fsContext->getRoot(),
 			process->_fsContext->getWorkingDirectory(),
@@ -1782,6 +1822,8 @@ async::result<std::shared_ptr<ThreadGroup>> Process::init(std::string path) {
 	auto procfs_root = smarter::static_pointer_cast<procfs::DirectoryNode>(getProcfs()->getTarget());
 	process->procfsTaskLink_ = procfs_root->createProcTaskDirectory(getProcfs().get(), process.get());
 	registerProcessCredentials(process.get());
+	if(report)
+		posix::uprof::emitThread(process.get());
 
 	auto generation = std::make_shared<Generation>();
 	process->_currentGeneration = generation;
@@ -1861,11 +1903,22 @@ Process::fork(std::shared_ptr<Process> original) {
 	process->threadGroup()->inheritCredentials(original->threadGroup());
 	process->threadGroup()->didExecute_ = false;
 
+	// Children only inherit profiling if the parent follows forks.
+	auto uprofMode = original->threadGroup()->uprofMode();
+	bool profiled = uprofMode == static_cast<int>(posix::uprof::Mode::followForks);
+	if(profiled)
+		process->threadGroup()->setUprofMode(uprofMode);
+	// In system-wide mode, the process is reported (but not flagged for per-thread sampling).
+	bool report = profiled || posix::uprof::isSystemWide();
+	if(report)
+		co_await process->_vmContext->startProfiling();
+
 	HelHandle new_thread;
 	HEL_CHECK(helCreateThread(process->vmContext()->getHierarchy().getHandle(),
 			process->vmContext()->getUniverse().getHandle(),
 			process->vmContext()->getSpace().getHandle(),
-			nullptr, nullptr, kHelThreadStopped, &new_thread));
+			nullptr, nullptr, kHelThreadStopped | (profiled ? kHelThreadProfiled : 0),
+			&new_thread));
 	process->_threadDescriptor = helix::UniqueDescriptor{new_thread};
 	process->_posixLane = std::move(server_lane);
 	HEL_CHECK(helGetCredentials(process->_threadDescriptor.getHandle(), 0, process->credentials_.data()));
@@ -1879,6 +1932,8 @@ Process::fork(std::shared_ptr<Process> original) {
 	auto procfs_root = smarter::static_pointer_cast<procfs::DirectoryNode>(getProcfs()->getTarget());
 	process->procfsTaskLink_ = procfs_root->createProcTaskDirectory(getProcfs().get(), process.get());
 	registerProcessCredentials(process.get());
+	if(report)
+		posix::uprof::emitThread(process.get());
 
 	co_return process;
 }
@@ -2005,11 +2060,26 @@ Process::clone(std::shared_ptr<Process> original, void *ip, void *sp, posix::sup
 		process->threadGroup()->didExecute_ = false;
 	}
 
+	// Threads of a profiled group are always profiled; children only if the parent follows forks.
+	bool profiled;
+	if (args->flags & CLONE_THREAD) {
+		profiled = process->threadGroup()->uprofMode();
+	} else {
+		auto uprofMode = original->threadGroup()->uprofMode();
+		profiled = uprofMode == static_cast<int>(posix::uprof::Mode::followForks);
+		if (profiled)
+			process->threadGroup()->setUprofMode(uprofMode);
+	}
+	// In system-wide mode, the thread is reported (but not flagged for per-thread sampling).
+	bool report = profiled || posix::uprof::isSystemWide();
+	if (report)
+		co_await process->_vmContext->startProfiling();
+
 	HelHandle new_thread;
 	HEL_CHECK(helCreateThread(process->vmContext()->getHierarchy().getHandle(),
 			process->vmContext()->getUniverse().getHandle(),
 			process->vmContext()->getSpace().getHandle(),
-			ip, sp, kHelThreadStopped, &new_thread));
+			ip, sp, kHelThreadStopped | (profiled ? kHelThreadProfiled : 0), &new_thread));
 	process->_threadDescriptor = helix::UniqueDescriptor{new_thread};
 
 #if defined(__riscv) && __riscv_xlen == 64
@@ -2040,6 +2110,8 @@ Process::clone(std::shared_ptr<Process> original, void *ip, void *sp, posix::sup
 	auto procfs_root = smarter::static_pointer_cast<procfs::DirectoryNode>(getProcfs()->getTarget());
 	process->procfsTaskLink_ = procfs_root->createProcTaskDirectory(getProcfs().get(), process.get());
 	registerProcessCredentials(process.get());
+	if (report)
+		posix::uprof::emitThread(process.get());
 
 	co_return process;
 }
@@ -2048,6 +2120,12 @@ async::result<Error> Process::exec(std::shared_ptr<Process> process,
 		std::string path, std::vector<std::string> args, std::vector<std::string> env) {
 	auto exec_hierarchy = extendHierarchyForProcess(process->pid(), path);
 	auto exec_vm_context = VmContext::create(std::move(exec_hierarchy));
+
+	// Mark the new address space before execute() maps the executable and the interpreter.
+	// execute() also creates the new thread with profiling enabled.
+	bool report = posix::uprof::shouldReport(process->threadGroup());
+	if(report)
+		co_await exec_vm_context->startProfiling();
 
 	// Perform the exec() in a new VM context so that we
 	// can catch errors before trashing the calling process.
@@ -2129,6 +2207,8 @@ async::result<Error> Process::exec(std::shared_ptr<Process> process,
 	process->threadGroup()->didExecute_ = true;
 	HEL_CHECK(helGetCredentials(process->_threadDescriptor.getHandle(), 0, process->credentials_.data()));
 	registerProcessCredentials(process.get());
+	if(report)
+		posix::uprof::emitThread(process.get());
 
 	auto generation = std::make_shared<Generation>();
 	process->_currentGeneration = generation;

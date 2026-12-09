@@ -7,6 +7,7 @@
 #include <helix/dispatcher-pool.hpp>
 #include <protocols/mbus/client.hpp>
 
+#include "uprof.hpp"
 #include "net.hpp"
 #include <core/clock.hpp>
 #include <core/cmdline.hpp>
@@ -225,10 +226,16 @@ bool debugFaults = false;
 async::result<void> parseCmdline() {
 	Cmdline cmdlineHelper{};
 	auto cmdline = co_await cmdlineHelper.get();
+	frg::string_view userProfile;
 	frg::array args = {
 		frg::option{"posix.debug-faults", frg::store_true(debugFaults)},
+		frg::option{"user-profile", frg::as_string_view(userProfile)},
 	};
 	frg::parse_arguments({cmdline.data(), cmdline.size()}, args);
+
+	// The kernel already samples all threads; report all processes from the start.
+	if(userProfile == "all")
+		co_await posix::uprof::setSystemWide(true, true);
 }
 
 // --------------------------------------------------------

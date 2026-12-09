@@ -41,6 +41,7 @@ src = [
 	'src/pidfd.cpp',
 	'src/process.cpp',
 	'src/procfs.cpp',
+	'src/uprof.cpp',
 	'src/pts.cpp',
 	'src/requests.cpp',
 	'src/requests/common.cpp',

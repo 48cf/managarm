@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -100,6 +101,20 @@ struct VmContext {
 	async::result<void *> mapServerArea(helix::BorrowedDescriptor memory,
 			size_t size, uint32_t nativeFlags);
 
+	// Address spaces of profiled processes report their file mappings (see uprof.hpp).
+	bool isProfiled() {
+		return profiled_.load(std::memory_order_relaxed);
+	}
+
+	// Marks the address space as profiled. If it was not profiled before,
+	// reports all of its current file mappings.
+	async::result<void> startProfiling();
+
+	// Identifies the address space in uprof events.
+	uint64_t profilingId() {
+		return reinterpret_cast<uintptr_t>(this);
+	}
+
 private:
 	struct Area {
 		bool copyOnWrite;
@@ -139,6 +154,9 @@ private:
 	async::shared_mutex _mutex;
 	// Protected by _mutex.
 	std::map<uintptr_t, Area> _areaTree;
+	// Only set while holding _mutex (shared), such that it is never set while
+	// the area tree is modified and no mapping escapes the snapshot in startProfiling().
+	std::atomic<bool> profiled_ = false;
 
 public:
 	// Copy of an area that remains valid when the area tree changes.
@@ -702,6 +720,8 @@ public:
 	// These do nothing and return kHelErrThreadTerminated once the thread terminated.
 	void interruptThread();
 	HelError setAffinity(uint8_t *mask, size_t size);
+	// Enables or disables PMC sampling of the thread (see uprof.hpp).
+	HelError setProfiling(bool enable);
 	HelError getAffinity(uint8_t *mask, size_t size, size_t *actualSize);
 
 	// As the contexts associated with a process can change (e.g. when unshare() is implemented),
@@ -986,6 +1006,14 @@ struct ThreadGroup : std::enable_shared_from_this<ThreadGroup> {
 	SignalContext *signalContext() { return _signalContext.get(); }
 	SignalQueue &signalQueue() { return signalQueue_; }
 	std::vector<std::shared_ptr<Process>> threads();
+
+	// Profiling mode of the group (a posix::uprof::Mode). New threads are profiled iff it is non-zero.
+	int uprofMode() {
+		return uprofMode_.load(std::memory_order_relaxed);
+	}
+	void setUprofMode(int mode) {
+		uprofMode_.store(mode, std::memory_order_relaxed);
+	}
 
 	static std::shared_ptr<ThreadGroup> findThreadGroup(ProcessId pid);
 	// Returns all thread groups, including those that are terminating.
@@ -1387,6 +1415,8 @@ private:
 
 	// equivalent to PR_[SG]ET_DUMPABLE
 	std::atomic<bool> dumpable_ = true;
+
+	std::atomic<int> uprofMode_ = 0;
 
 	// Protected by processGraphMutex.
 	std::vector<std::shared_ptr<Process>> threads_;

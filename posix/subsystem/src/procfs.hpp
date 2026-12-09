@@ -293,6 +293,15 @@ struct UptimeNode final : RegularNode {
 	async::result<void> store(std::string) override;
 };
 
+// /proc/uprof: controls system-wide profiling (see posix::uprof::setSystemWide()).
+// Accepts "on" (or "1") and "off" (or "0").
+struct UprofNode final : RegularNode {
+	UprofNode() {}
+
+	async::result<std::expected<std::string, Error>> show(Process *) override;
+	async::result<void> store(std::string) override;
+};
+
 struct OstypeNode final : RegularNode {
 	OstypeNode() {}
 
@@ -328,6 +337,19 @@ struct HostnameNode final : RegularNode {
 
 	async::result<std::expected<std::string, Error>> show(Process *) override;
 	async::result<void> store(std::string) override;
+};
+
+// /proc/<pid>/profiling: controls PMC sampling of the thread group (see uprof.hpp).
+// Accepts "off" (or "0"), "on" (or "1") and "follow-forks".
+struct ProfilingNode final : RegularNode {
+	ProfilingNode(Process *process);
+
+	async::result<std::expected<std::string, Error>> show(Process *) override;
+	async::result<void> store(std::string) override;
+
+	async::result<frg::expected<Error, FileStats>> getStats() override;
+private:
+	std::weak_ptr<Process> _process;
 };
 
 struct CommNode final : RegularNode {

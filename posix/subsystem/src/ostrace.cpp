@@ -11,6 +11,19 @@ constinit protocols::ostrace::UintAttribute ostAttrTime{"time"};
 constinit protocols::ostrace::UintAttribute ostAttrPid{"pid"};
 constinit protocols::ostrace::BragiAttribute ostBragi{managarm::posix::protocol_hash};
 
+constinit protocols::ostrace::Event ostEvtUprofThread{"uprof.thread"};
+constinit protocols::ostrace::Event ostEvtUprofMmap{"uprof.mmap"};
+constinit protocols::ostrace::Event ostEvtUprofMunmap{"uprof.munmap"};
+constinit protocols::ostrace::UintAttribute ostAttrTid{"tid"};
+constinit protocols::ostrace::UintAttribute ostAttrVm{"vm"};
+constinit protocols::ostrace::UintAttribute ostAttrAddress{"address"};
+constinit protocols::ostrace::UintAttribute ostAttrSize{"size"};
+constinit protocols::ostrace::UintAttribute ostAttrOffset{"offset"};
+constinit protocols::ostrace::UintAttribute ostAttrProt{"prot"};
+constinit protocols::ostrace::BufferAttribute ostAttrCredentials{"credentials"};
+constinit protocols::ostrace::BufferAttribute ostAttrComm{"comm"};
+constinit protocols::ostrace::BufferAttribute ostAttrPath{"path"};
+
 protocols::ostrace::Vocabulary ostVocabulary{
 	ostEvtObservation,
 	ostEvtRequest,
@@ -19,6 +32,18 @@ protocols::ostrace::Vocabulary ostVocabulary{
 	ostAttrTime,
 	ostAttrPid,
 	ostBragi,
+	ostEvtUprofThread,
+	ostEvtUprofMmap,
+	ostEvtUprofMunmap,
+	ostAttrTid,
+	ostAttrVm,
+	ostAttrAddress,
+	ostAttrSize,
+	ostAttrOffset,
+	ostAttrProt,
+	ostAttrCredentials,
+	ostAttrComm,
+	ostAttrPath,
 };
 
 protocols::ostrace::Context ostContext{ostVocabulary};

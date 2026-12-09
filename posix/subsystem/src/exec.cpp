@@ -414,7 +414,8 @@ execute(ViewPath root, ViewPath workdir,
 			vmContext->getUniverse().getHandle(),
 			vmContext->getSpace().getHandle(),
 			(void *)ldsoInfo.entryIp, (char *)stackBase + d,
-			kHelThreadStopped, &thread));
+			kHelThreadStopped | (self->threadGroup()->uprofMode() ? kHelThreadProfiled : 0),
+			&thread));
 
 	co_return ExecuteResult{
 		.thread = helix::UniqueDescriptor{thread},

@@ -11,6 +11,8 @@
 #include <frg/mutex.hpp>
 #include <helix/dispatcher-pool.hpp>
 #include <core/clock.hpp>
+#include "uprof.hpp"
+#include <cctype>
 #include "common.hpp"
 #include "procfs.hpp"
 #include "process.hpp"
@@ -378,6 +380,7 @@ smarter::shared_ptr<Link, LinkRc> DirectoryNode::createRootDirectory() {
 	}
 
 	the_node->directMkregular(link.get(), "uptime", makeFsShared<UptimeNode>());
+	the_node->directMkregular(link.get(), "uprof", makeFsShared<UprofNode>());
 	the_node->directMknode(link.get(), "mounts", makeFsShared<MountsLink>());
 
 	auto sysLink = the_node->directMkdir(link.get(), "sys");
@@ -442,6 +445,7 @@ smarter::shared_ptr<Link, LinkRc> DirectoryNode::createProcDirectory(FsLink *par
 	proc_dir->directMknode(link.get(), "fdinfo", makeFsShared<FdInfoDirectoryNode>(process));
 	proc_dir->directMkregular(link.get(), "maps", makeFsShared<MapNode>(process));
 	proc_dir->directMkregular(link.get(), "comm", makeFsShared<CommNode>(process));
+	proc_dir->directMkregular(link.get(), "profiling", makeFsShared<ProfilingNode>(process));
 	proc_dir->directMkregular(link.get(), "stat", makeFsShared<StatNode>(process));
 	proc_dir->directMkregular(link.get(), "statm", makeFsShared<StatmNode>(process));
 	proc_dir->directMkregular(link.get(), "status", makeFsShared<ProcessStatusNode>(process->threadGroup()->weak_from_this()));
@@ -585,6 +589,27 @@ async::result<frg::expected<Error, FileStats>> LinkNode::getStatsInternal(Proces
 	stats.ctimeSecs = now.tv_sec;
 	stats.ctimeNanos = now.tv_nsec;
 	co_return stats;
+}
+
+async::result<std::expected<std::string, Error>> UprofNode::show(Process *) {
+	co_return std::string{posix::uprof::isSystemWide() ? "on\n" : "off\n"};
+}
+
+async::result<void> UprofNode::store(std::string text) {
+	while(!text.empty() && std::isspace(static_cast<unsigned char>(text.back())))
+		text.pop_back();
+	bool enable;
+	if(text == "on" || text == "1") {
+		enable = true;
+	}else if(text == "off" || text == "0") {
+		enable = false;
+	}else{
+		// TODO: Proper error reporting (EINVAL).
+		std::cout << "posix: Invalid value written to /proc/uprof" << std::endl;
+		co_return;
+	}
+	// Failures are logged by setSystemWide(); readers can check the state via show().
+	co_await posix::uprof::setSystemWide(enable);
 }
 
 async::result<std::expected<std::string, Error>> UptimeNode::show(Process *) {
@@ -805,6 +830,41 @@ async::result<void> MapNode::store(std::string) {
 }
 
 async::result<frg::expected<Error, FileStats>> MapNode::getStats() {
+	auto p = _process.lock();
+	if (!p)
+		co_return Error::noSuchProcess;
+
+	co_return co_await getStatsInternal(p->threadGroup());
+}
+
+ProfilingNode::ProfilingNode(Process* process)
+	: _process(process->weak_from_this())
+	{ }
+
+async::result<std::expected<std::string, Error>> ProfilingNode::show(Process *) {
+	auto p = _process.lock();
+	if (!p)
+		co_return std::unexpected(Error::noSuchProcess);
+
+	auto mode = static_cast<posix::uprof::Mode>(p->threadGroup()->uprofMode());
+	co_return posix::uprof::formatMode(mode) + "\n";
+}
+
+async::result<void> ProfilingNode::store(std::string text) {
+	auto p = _process.lock();
+	if (!p)
+		co_return; // TODO: Proper error reporting
+
+	posix::uprof::Mode mode;
+	if (!posix::uprof::parseMode(text, mode)) {
+		// TODO: Proper error reporting (EINVAL).
+		std::cout << "posix: Invalid value written to /proc/<pid>/profiling" << std::endl;
+		co_return;
+	}
+	co_await posix::uprof::setMode(p->threadGroup(), mode);
+}
+
+async::result<frg::expected<Error, FileStats>> ProfilingNode::getStats() {
 	auto p = _process.lock();
 	if (!p)
 		co_return Error::noSuchProcess;

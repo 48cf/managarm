@@ -445,6 +445,13 @@ public:
 
 	uint32_t flags;
 
+	// If set, PMC samples that hit this thread are written to the user-profile ring.
+	// Read from NMI context, hence atomic.
+	std::atomic<bool> profilingEnabled{false};
+	// Profiling session (see userProfileGeneration()) in which this thread was last described
+	// by a UserProfileThread record. Only accessed from NMI context.
+	std::atomic<uint32_t> profileAnnouncedGeneration{0};
+
 #ifdef THOR_HAS_KCOV
 	// Covers writes to kcov, kcovRef and kcovExited.
 	frg::ticket_spinlock kcovMutex;

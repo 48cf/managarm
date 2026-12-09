@@ -801,10 +801,14 @@ static initgraph::Task parseCmdlineTask{
     [] {
 	    bool serial{false};
 	    bool kernelProfile{false};
+	    bool userProfile{false};
+	    frg::string_view userProfileMode;
 	    frg::string_view ubsan;
 	    frg::array options = {
 	        frg::option{"serial", frg::store_true(serial)},
 	        frg::option{"kernel-profile", frg::store_true(kernelProfile)},
+	        frg::option{"user-profile", frg::store_true(userProfile)},
+	        frg::option{"user-profile", frg::as_string_view(userProfileMode)},
 	        frg::option{"thor-ubsan", frg::as_string_view(ubsan)},
 	    };
 	    parseCmdline(options);
@@ -815,6 +819,14 @@ static initgraph::Task parseCmdlineTask{
 		    debugOptions.flags |= eirDebugBochs;
 	    if (kernelProfile)
 		    debugOptions.flags |= eirDebugKernelProfile;
+	    if (userProfile)
+		    debugOptions.flags |= eirDebugUserProfile;
+	    if (userProfileMode == "all") {
+		    debugOptions.flags |= eirDebugUserProfile | eirDebugUserProfileAll;
+	    } else if (userProfileMode.size()) {
+		    infoLogger() << "eir: Unknown value for 'user-profile' command line: " << userProfileMode
+		                 << frg::endlog;
+	    }
 
 	    if (ubsan.size()) {
 		    if (ubsan == "ignore") {

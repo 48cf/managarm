@@ -73,6 +73,8 @@ enum {
 	kHelCallCreateThread = 67,
 	kHelCallQueryThreadStats = 95,
 	kHelCallSetPriority = 85,
+	kHelCallSetThreadProfiling = 113,
+	kHelCallSetGlobalProfiling = 114,
 	kHelCallYield = 34,
 	kHelCallSubmitObserve = 74,
 	kHelCallKillThread = 87,
@@ -592,7 +594,9 @@ enum HelCachingMode {
 };
 
 enum HelThreadFlags {
-	kHelThreadStopped = 1
+	kHelThreadStopped = 1,
+	// Enable PMC sampling of the new thread (see helSetThreadProfiling()).
+	kHelThreadProfiled = 2
 };
 
 enum HelObservation {
@@ -1873,6 +1877,10 @@ HEL_C_LINKAGE HelError helCreateVirtualizedSpace(HelHandle *handle);
 //!     Instruction pointer of the new thread.
 //! @param[in] sp
 //!     Stack pointer of the new thread.
+//! @param[in] flags
+//!     Bitwise combination of ::HelThreadFlags.
+//!     ::kHelThreadProfiled enables PMC sampling of the new thread
+//!     before it executes its first instruction.
 //! @param[out] handle
 //!     Handle to the new thread.
 HEL_C_LINKAGE HelError helCreateThread(HelHandle hierarchy, HelHandle universe,
@@ -1894,6 +1902,29 @@ HEL_C_LINKAGE HelError helQueryThreadStats(HelHandle handle, struct HelThreadSta
 //! @param[in] priority
 //!     New priority value of the thread.
 HEL_C_LINKAGE HelError helSetPriority(HelHandle handle, int priority);
+
+//! Enable or disable PMC sampling of a thread.
+//!
+//! While enabled, PMC samples that hit the thread (in user mode or in the kernel
+//! on behalf of the thread) are written to the user-profile ring,
+//! tagged with the credentials of the thread.
+//! This only has an effect if the kernel was booted with the user-profile option.
+//! @param[in] handle
+//!     Handle to the thread.
+//! @param[in] enable
+//!     Non-zero to enable sampling, zero to disable it.
+HEL_C_LINKAGE HelError helSetThreadProfiling(HelHandle handle, int enable);
+
+//! Enable or disable PMC sampling of all threads (system-wide profiling).
+//!
+//! While enabled, samples of every thread are written to the user-profile ring
+//! (regardless of helSetThreadProfiling()), as well as samples taken while the CPU
+//! runs kernel code without a thread context or idles.
+//! Fails with ::kHelErrUnsupportedOperation unless the kernel was booted with the
+//! user-profile option and PMC sampling is available.
+//! @param[in] enable
+//!     Non-zero to enable sampling of all threads, zero to disable it.
+HEL_C_LINKAGE HelError helSetGlobalProfiling(int enable);
 
 //! Yields the current thread.
 HEL_C_LINKAGE HelError helYield();

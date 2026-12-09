@@ -484,6 +484,13 @@ void initializeKerncfg() {
 		}
 	}
 
+	if (wantUserProfile) {
+		if(auto *profileRing = getGlobalUserProfileRing()) {
+			auto ring = frg::construct<ByteRingBusObject>(*kernelAlloc, profileRing, "user-profile");
+			spawnOnWorkQueue(*kernelAlloc, WorkQueue::generalQueue().lock(), ring->run());
+		}
+	}
+
 	if (wantOsTrace) {
 		auto ring = frg::construct<ByteRingBusObject>(*kernelAlloc, getGlobalOsTraceRing(), "os-trace");
 		spawnOnWorkQueue(*kernelAlloc, WorkQueue::generalQueue().lock(), ring->run());

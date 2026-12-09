@@ -229,6 +229,7 @@ struct NmiImageAccessor {
 	Word *cs() { return &_frame()->cs; }
 	Word *rflags() { return &_frame()->rflags; }
 	Word *bp() { return &_frame()->rbp; }
+	Word *sp() { return &_frame()->rsp; }
 
 	IplState *iplState() { return &_frame()->iplState; }
 

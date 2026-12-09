@@ -7,6 +7,9 @@
 static const uint32_t eirDebugSerial = 1;
 static const uint32_t eirDebugBochs = 2;
 static const uint32_t eirDebugKernelProfile = 16;
+static const uint32_t eirDebugUserProfile = 32;
+// Sample all threads (and kernel-only contexts) from boot; implies eirDebugUserProfile.
+static const uint32_t eirDebugUserProfileAll = 64;
 
 typedef uint64_t EirPtr;
 typedef uint64_t EirSize;

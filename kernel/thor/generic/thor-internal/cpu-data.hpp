@@ -140,6 +140,8 @@ struct CpuData : public PlatformCpuData {
 	std::atomic<ProfileMechanism> profileMechanism{};
 	// TODO: This should be a unique_ptr instead.
 	SingleContextRecordRing *localProfileRing = nullptr;
+	// Receives samples of threads that have Thread::profilingEnabled set.
+	SingleContextRecordRing *localUserProfileRing = nullptr;
 };
 
 // Always inline as this might be called from code that disables coverage

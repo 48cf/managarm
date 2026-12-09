@@ -14,6 +14,7 @@
 #include <thor-internal/arch/pmc-intel.hpp>
 #include <thor-internal/arch/stack.hpp>
 #include <thor-internal/arch/system.hpp>
+#include <thor-internal/arch/user-profile.hpp>
 #include <thor-internal/arch/pic.hpp>
 
 extern char stubsPtr[], stubsLimit[];
@@ -645,6 +646,8 @@ extern "C" THOR_KCOV_DISABLED void onPlatformNmi(NmiImageAccessor image, uint64_
 	// This CPU may have been interrupted in an arbitrary state, so halt before doing anything else.
 	haltOnPanic();
 
+	// The idle loop sets rcuQuiescent while the CPU is halted; record that before clearing it.
+	bool wasIdle = getCpuData()->rcuQuiescent.load(std::memory_order_relaxed);
 	rcuClearQuiescent();
 	iplSave(*image.iplState());
 	iplEnterContext(ipl::maximal, *image.iplState());
@@ -661,6 +664,10 @@ extern "C" THOR_KCOV_DISABLED void onPlatformNmi(NmiImageAccessor image, uint64_
 	// Element 0 stores the number of entries and flags.
 	// Elements >0 store the stack trace IPs.
 	auto emitProfileSample = [&] {
+		emitUserProfileSample(cpuData, image, wasIdle);
+
+		if(!cpuData->localProfileRing)
+			return;
 		constexpr size_t maxDepth = 15;
 		uintptr_t buffer[maxDepth + 1];
 		size_t n = 0;

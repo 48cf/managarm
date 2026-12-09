@@ -24,6 +24,7 @@ src += files(
 	'rtc.cpp',
 	'svm.cpp',
 	'system.cpp',
+	'user-profile.cpp',
 	'vmx.cpp',
 	'vlapic.cpp',
 	'virtualization.cpp',

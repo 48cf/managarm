@@ -200,6 +200,10 @@ extern "C" void thorMain() {
 	// This has to be done after the scheduler is available.
 	if(debugOptionsNote->flags & eirDebugKernelProfile)
 		wantKernelProfile = true;
+	if(debugOptionsNote->flags & eirDebugUserProfile)
+		wantUserProfile = true;
+	if(debugOptionsNote->flags & eirDebugUserProfileAll)
+		setUserProfileAllThreads(true);
 	initializeProfile();
 
 	KernelFiber::run([=] () mutable {
@@ -821,6 +825,12 @@ void handleSyscall(SyscallImageAccessor image) {
 	} break;
 	case kHelCallSetPriority: {
 		*image.error() = helSetPriority((HelHandle)arg0, (int)arg1);
+	} break;
+	case kHelCallSetThreadProfiling: {
+		*image.error() = helSetThreadProfiling((HelHandle)arg0, (int)arg1);
+	} break;
+	case kHelCallSetGlobalProfiling: {
+		*image.error() = helSetGlobalProfiling((int)arg0);
 	} break;
 	case kHelCallYield: {
 		*image.error() = helYield();

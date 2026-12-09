@@ -10,6 +10,7 @@
 #include <frg/dyn_array.hpp>
 #include <frg/safe_int.hpp>
 #include <frg/small_vector.hpp>
+#include <thor-internal/profile.hpp>
 #include <thor-internal/cancel.hpp>
 #include <thor-internal/event.hpp>
 #include <thor-internal/coroutine.hpp>
@@ -2627,7 +2628,7 @@ HelError helCreateThread(HelHandle hierarchy_handle, HelHandle universe_handle,
 	auto this_thread = getCurrentThread();
 	auto this_universe = this_thread->getUniverse();
 
-	if(flags & ~(kHelThreadStopped))
+	if(flags & ~(kHelThreadStopped | kHelThreadProfiled))
 		return kHelErrIllegalArgs;
 
 	smarter::shared_ptr<Universe> universe;
@@ -2667,6 +2668,10 @@ HelError helCreateThread(HelHandle hierarchy_handle, HelHandle universe_handle,
 	if(!threadOutcome)
 		return translateError(threadOutcome.error());
 	auto new_thread = std::move(*threadOutcome);
+
+	// Set this before the thread can run so that no samples are missed.
+	if(flags & kHelThreadProfiled)
+		new_thread->profilingEnabled.store(true, std::memory_order_relaxed);
 
 	// Adding a large prime (coprime to getCpuCount()) should yield a good distribution.
 	auto cpuIndex = globalNextCpu.fetch_add(4099, std::memory_order_relaxed) % getCpuCount();
@@ -2732,6 +2737,33 @@ HelError helSetPriority(HelHandle handle, int priority) {
 	if(auto e = Thread::setPriorityOther(thread, priority); !e)
 		return translateError(e.error());
 
+	return kHelErrNone;
+}
+
+HelError helSetThreadProfiling(HelHandle handle, int enable) {
+	auto this_thread = getCurrentThread();
+	auto this_universe = this_thread->getUniverse();
+
+	smarter::shared_ptr<Thread> thread;
+	if(handle == kHelThisThread) {
+		thread = this_thread.lock();
+	}else{
+		auto threadOutcome = this_universe->resolveObject<DescriptorType::thread>(handle, kHelRightManage);
+		if(!threadOutcome)
+			return translateError(threadOutcome.error());
+		thread = smarter::rc_policy_downcast<smarter::default_rc_policy>(std::move(*threadOutcome));
+	}
+
+	thread->profilingEnabled.store(enable != 0, std::memory_order_relaxed);
+
+	return kHelErrNone;
+}
+
+HelError helSetGlobalProfiling(int enable) {
+	// Without the user-profile ring (or without PMC support), there is nothing to sample into.
+	if(!getGlobalUserProfileRing())
+		return kHelErrUnsupportedOperation;
+	setUserProfileAllThreads(enable != 0);
 	return kHelErrNone;
 }
 

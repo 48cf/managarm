@@ -340,6 +340,15 @@ extern inline __attribute__ (( always_inline )) HelError helSetPriority(HelHandl
 	return helSyscall2(kHelCallSetPriority, (HelWord)handle, (HelWord)priority);
 };
 
+extern inline __attribute__ (( always_inline )) HelError helSetThreadProfiling(HelHandle handle,
+		int enable) {
+	return helSyscall2(kHelCallSetThreadProfiling, (HelWord)handle, (HelWord)enable);
+};
+
+extern inline __attribute__ (( always_inline )) HelError helSetGlobalProfiling(int enable) {
+	return helSyscall1(kHelCallSetGlobalProfiling, (HelWord)enable);
+};
+
 extern inline __attribute__ (( always_inline )) HelError helKillThread(HelHandle handle) {
 	return helSyscall1(kHelCallKillThread, (HelWord)handle);
 };
